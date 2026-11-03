@@ -210,3 +210,7 @@ purge is not needed on deploy — asset URLs change and the shell revalidates.
 - **API route**: register another `mux.HandleFunc("GET /api/...")` in `main.go`, implement it in `handlers.go`.
 - **Model**: add a struct in `db.go` and list it in `AutoMigrate`.
 - **Page**: add a file under `web/src/routes/` and register it in `web/src/routes.ts`.
+
+## Community
+
+Questions, ideas or just want to talk? Come say hi on [Discord](https://discord.gg/pF5wfWZMSH).
