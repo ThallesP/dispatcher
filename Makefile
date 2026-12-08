@@ -2,11 +2,12 @@
 
 CLI_VERSION ?= dev
 
-# Terminal 1: Go API on :8090
+# Terminal 1: Go API on :8090, plus the scheduler (snapshots, payouts, auto-withdraw)
 # The placeholder file keeps go:embed happy before the first frontend build.
 dev-api:
 	@mkdir -p web/build/client && touch web/build/client/.keep
-	go run .
+	go run . migrate --force
+	go run . schedule:work & go run .
 
 # Terminal 2: Vite dev server on :5173, proxies /api to :8090
 dev-web:
@@ -18,7 +19,7 @@ build:
 	go build -o dispatcher .
 
 # Standalone API client. It only uses the Go standard library, so it does not
-# pull the server or DuckDB into the resulting binary.
+# pull the server into the resulting binary.
 build-cli:
 	CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=$(CLI_VERSION)" -o dispatcherctl ./cmd/dispatcherctl
 
@@ -26,6 +27,7 @@ install-cli:
 	CGO_ENABLED=0 go install -trimpath -ldflags "-X main.version=$(CLI_VERSION)" ./cmd/dispatcherctl
 
 run: build
+	./dispatcher migrate --force
 	./dispatcher
 
 clean:

@@ -4,12 +4,14 @@
 
 This repository is the source of the [Dispatcher template on Railway](https://railway.com/deploy/dispatcher).
 
-Go API + React Router SPA, shipped as a single binary.
+A [Laravel Go](https://laravel.com/go) API + React Router SPA, shipped as a single binary.
 
-- `main.go` — wiring: env, database, routes, server.
-- `handlers.go` — `/api/*` handlers.
-- `db.go` — GORM models and connection.
-- `spa.go` — serves the built frontend (embedded via `go:embed`), with an `index.html` fallback for client-side routes.
+- `bootstrap/app.go` — wiring: routes, middleware, database, schedule, services.
+- `routes/api.go` — every `/api/*` route; `handlers/` holds one package per area.
+- `models/` and `database/migrations/` — the tables and the migrations that create them.
+- `actions/` — work shared by handlers and the schedule (snapshots, payout sync, auto-withdraw).
+- `commands/schedule.go` — the hourly collector, the weekly summary, and auto-withdraw.
+- `spa/` — serves the built frontend (embedded via `go:embed`), with an `index.html` fallback for client-side routes.
 - `web/` — React Router v7 app in SPA mode (Vite is its build tool; it outputs static files to `web/build/client`).
 
 ## Development
@@ -17,7 +19,8 @@ Go API + React Router SPA, shipped as a single binary.
 Two terminals:
 
 ```sh
-make dev-api   # Go API on http://localhost:8090
+cp .env.example .env
+make dev-api   # migrations, the scheduler, and the Go API on http://localhost:8090
 make dev-web   # frontend on http://localhost:5173, proxies /api to the Go server
 ```
 
@@ -26,15 +29,19 @@ Work against http://localhost:5173 — you get Vite HMR, and API calls hit Go.
 ## Production
 
 ```sh
-make build     # npm run build, then go build (frontend embedded)
-./dispatcher   # serves everything on :8090 (override with PORT)
+make build                     # npm run build, then go build (frontend embedded)
+./dispatcher migrate --force   # create or update the tables
+./dispatcher schedule:work &   # hourly collection, weekly summary, auto-withdraw
+./dispatcher                   # serves everything on :8090 (override with PORT)
 ```
 
-Note: `go build` embeds `web/build/client`, so the frontend must be built first — `make build` handles the order.
+Note: `go build` embeds `web/build/client`, so the frontend must be built first — `make build` handles the order. The Docker image runs all three steps through `docker-entrypoint.sh`.
 
 ## Database
 
-GORM with DuckDB (via `github.com/vogo/duckdb/v2`). Data lives in `dispatcher.duckdb` next to the binary (override with `DB_PATH`); `db.go` holds the models and connection, and `AutoMigrate` runs on startup. Building needs CGO (DuckDB links a C library) — already the Go default.
+SQLite through Laravel Go's models and query builder. `DATABASE_URL` names the file (`sqlite:///data/dispatcher.sqlite` in the Docker image), and `dispatcher migrate --force` creates the tables before the server starts. The driver is pure Go, so the server builds with `CGO_ENABLED=0`.
+
+Deployments made before the move kept their data in DuckDB. On boot, `import-duckdb` copies `DB_PATH` (`/data/dispatcher.duckdb`) into the empty SQLite database in one transaction, then renames the DuckDB file to `dispatcher.duckdb.imported` so it never runs twice. It is the only part of the image that links DuckDB, and it goes away in a later release.
 
 ## Sessions
 
@@ -43,7 +50,7 @@ token, expiry — sealed with AES-GCM under the OAuth client secret. There is no
 session table: Railway stays the only authority on who you are.
 
 A Railway access token lasts about an hour, which is how long a login used to
-last. `requireAuth` now refreshes the grant when the access token is spent,
+last. `login.Required` refreshes the grant when the access token is spent,
 re-seals the cookie, and carries on, so a login lives for as long as Railway
 honours the refresh token. Parallel requests that arrive on an expired token
 share a single refresh. Every request is still validated against Railway, so
@@ -68,12 +75,12 @@ after the first login.
 
 Notification targets send payout requests, template health drops, and weekly template summaries to Discord, Slack, ntfy, or a custom HTTP webhook. Targets use editable Go text/templates and can be tested before they are enabled.
 
-Background collection, auto-withdraw, weekly summaries, and notification delivery assume the app runs as a single process. Running multiple replicas can duplicate cron work and notifications.
+Background collection, auto-withdraw, weekly summaries, and notification delivery run in `schedule:work`, next to the web server in the same container. The two processes share locks through the database cache (`CACHE_STORE=database`), so a manual refresh never races the hourly collector and two withdrawals never overlap. Running multiple replicas still duplicates scheduled work and notifications.
 
 ## CLI
 
 `dispatcherctl` is a small, standalone HTTP client intended for agents and
-scripts. It queries a running Dispatcher instance, never its DuckDB file or
+scripts. It queries a running Dispatcher instance, never its database file or
 Railway directly. Authenticated commands use the same Railway OAuth flow and
 session as the browser app; there are no separate API tokens. The health check
 remains public just like `/api/health`.
@@ -117,7 +124,7 @@ Railway authorization URL. The CLI opens that URL (or prints it in a headless
 environment) and polls Dispatcher while the browser completes the existing
 OAuth callback. Browser and CLI login share the same Railway authorization URL
 builder, code exchange, workspace-access check, saved credentials, and
-`requireAuth` cookie middleware. The only CLI-specific part is how the completed
+`login.Required` cookie middleware. The only CLI-specific part is how the completed
 session reaches the terminal. Sessions renew themselves, so a CLI login lasts
 until Railway revokes the grant. That result is bound to a verifier held only by
 the CLI, so the browser never receives the Railway session itself. This also
@@ -186,7 +193,7 @@ used by the installer.
 ## CDN and caching
 
 Railway's CDN sits in front of the service, and it caches from the origin's own
-headers — the cache rules live in `spa.go`, not in a dashboard:
+headers — the cache rules live in `spa/spa.go`, not in a dashboard:
 
 | Response | `Cache-Control` | Why |
 | --- | --- | --- |
@@ -207,8 +214,8 @@ purge is not needed on deploy — asset URLs change and the shell revalidates.
 
 ## Adding things
 
-- **API route**: register another `mux.HandleFunc("GET /api/...")` in `main.go`, implement it in `handlers.go`.
-- **Model**: add a struct in `db.go` and list it in `AutoMigrate`.
+- **API route**: register it in `routes/api.go` (behind `authed` unless it is public) and implement it in a package under `handlers/`.
+- **Model**: add a struct in `models/` and a migration in `database/migrations/`, listed in `migrations.All`.
 - **Page**: add a file under `web/src/routes/` and register it in `web/src/routes.ts`.
 
 ## Community

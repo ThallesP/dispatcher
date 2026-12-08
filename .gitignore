@@ -5,6 +5,10 @@
 *.log
 *.duckdb
 *.duckdb.wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.duckdb.imported
 web/node_modules/
 web/build/
 web/.react-router/

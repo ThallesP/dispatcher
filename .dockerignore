@@ -3,6 +3,9 @@
 dispatcher
 *.duckdb
 *.duckdb.wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
 *.log
 web/node_modules
 web/build
