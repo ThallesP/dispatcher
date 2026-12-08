@@ -9,21 +9,28 @@ RUN bun install --frozen-lockfile
 COPY web/ ./
 RUN bun run build
 
-# Backend: single Go binary that embeds the frontend build (spa.go go:embed)
-FROM golang:1.26 AS build
+# Backend: a pure Go Laravel Go binary that embeds the frontend build, plus the
+# one-shot importer that moves an existing DuckDB database into SQLite (it links
+# DuckDB's C library, so it alone needs CGO).
+FROM golang:1.27 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=web /src/web/build ./web/build
-# The DuckDB driver links prebuilt static libs and needs CGO
-RUN CGO_ENABLED=1 go build -o /dispatcher .
+RUN CGO_ENABLED=0 go build -o /dispatcher .
+RUN CGO_ENABLED=1 go build -o /import-duckdb ./cmd/import-duckdb
 
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir /data
 COPY --from=build /dispatcher /usr/local/bin/dispatcher
-# Point DB_PATH into a mounted volume so the database survives redeploys
-ENV DB_PATH=/data/dispatcher.duckdb
-CMD ["dispatcher"]
+COPY --from=build /import-duckdb /usr/local/bin/import-duckdb
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+# Keep the database in a mounted volume so it survives redeploys. DB_PATH names
+# the DuckDB file of deployments made before the move to SQLite.
+ENV DATABASE_URL=sqlite:///data/dispatcher.sqlite \
+    DB_PATH=/data/dispatcher.duckdb \
+    CACHE_STORE=database
+CMD ["docker-entrypoint.sh"]
